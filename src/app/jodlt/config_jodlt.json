@@ -1,0 +1,41 @@
+{
+  "models": {
+    "dla_model_path": "/root/wxk/JODLT/models/0424/0424_dla.bin",
+    "trt_model_path": "/root/wxk/JODLT/models/0424/0424_decode.plan",
+    "xfeat_model_path": "/root/wxk/JODLT/models/0424/xfeat.plan",
+    "match_model_path": "/root/wxk/JODLT/models/0424/match.plan",
+    "plugin_lib_path": "/root/wxk/JODLT/models/0424/libRadixSortPlugin.so",
+    "vqvae_model_path": "/root/wxk/JODLT/models/0424/encoder0512.plan"
+  },
+  "identification": {
+    "brightness_threshold": -1.0,
+    "transform_matrix": [
+      0.34798095170614635, -0.004461997179235754, 117.97909280340912,
+      0.00020920311211193945, 0.339074031105559, 68.90053995952483,
+      1.0119571669282275e-05, -1.825404436733183e-05, 1.0
+    ]
+  },
+  "tracker": {
+    "det_thresh": 0.45,
+    "track_thresh": 0.1,
+    "match_thresh": 0.85,
+    "max_time_lost": 30
+  },
+  "FG/BG-separation": {
+    "is_key_frame_mode": true,
+    "width": 1280,
+    "height": 1080,
+    "downsample_ratio": 8
+  },
+  "pipeline": {
+    "thread_count": 10,
+    "enable_profiling": true
+  },
+  "input": {
+    "data_path": "/root/wxk/JODLT/data/demo.mp4"
+  },
+  "transmit_stream": {
+    "serial_device": "/dev/ttyTHS1",
+    "serial_baudrate": 115200
+  }
+} 

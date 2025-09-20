@@ -1,0 +1,24 @@
+{
+  "models": {
+    "vqvae_model_path": "models/decoder.plan"
+  },
+  "land_stream_center": {
+    "host" : "192.168.0.15",
+    "port" : 40000,
+    "eth": "eth0"
+  },
+  "to_visualization": {
+    "host" : "192.168.1.106",
+    "port" : 50000
+  },
+  "transmit_to_location":{
+    "ipc_path": "/tmp/zmq-test",
+    "topic": "land_stream",
+    "jpeg_quality": 50
+  },
+  "save_stream":
+  {
+    "filename": "./data/stream.jodlt",
+    "enable_saver": true
+  }
+} 
