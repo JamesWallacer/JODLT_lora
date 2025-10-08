@@ -161,3 +161,8 @@ model/
 *.py
 *.txt
 .cursorignore
+
+# Ignore received files
+*.bin
+*.mp4
+*.png

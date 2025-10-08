@@ -136,6 +136,8 @@ int main(int argc, char **argv)
     {
         config = readConfigFile(configPath);
     }
+    
+
     catch (const std::exception &e)
     {
         LOG.error("配置文件读取失败: %s", e.what());
@@ -147,9 +149,8 @@ int main(int argc, char **argv)
     GryFlux::TaskRegistry taskRegistry;
 
     std::string vqvae_model_path = config["models"]["vqvae_model_path"];
-    std::string eth_name = config["land_stream_center"]["eth"];
-    std::string ip = config["land_stream_center"]["host"];
-    int port = config["land_stream_center"]["port"];
+    std::string serial_device = config["land_stream_center"]["serial_device"];
+    int baudrate = config["land_stream_center"]["baudrate"];
 
     std::string ip_to_vis = config["to_visualization"]["host"];
     int port_to_vis = config["to_visualization"]["port"];
@@ -174,7 +175,7 @@ int main(int argc, char **argv)
     // 启用性能分析
     pipeline.enableProfiling(true);
 
-    // 设置输出节点ID
+    // // 设置输出节点ID
     pipeline.setOutputNodeId("toVisualization");
 
     // 设置处理函数
@@ -192,7 +193,7 @@ int main(int argc, char **argv)
     std::atomic<bool> running(true);
 
     // 创建输入生产者和消费者
-    GryFlux::LandStreamCenter producer(pipeline, running, gAllocator, eth_name, ip, port);
+    GryFlux::LandStreamCenter producer(pipeline, running, gAllocator, serial_device, baudrate);
     GryFlux::LandStationConsumer consumer(pipeline, running, gAllocator);
 
     // 启动生产者和消费者

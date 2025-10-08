@@ -21,6 +21,7 @@
 #include "utils/logger.h"
 #include "utils/serial_operation.h"
 
+
 namespace GryFlux
 {
     class TransmitStream : public ProcessingTask
@@ -36,7 +37,7 @@ namespace GryFlux
 
     private:
         SerialOperation *serial_ = nullptr;
-        int send_size = 200; // LoRa 典型有效载荷较小
-        uint8_t send_buffer_[215]; // 13字节头(含0xEB90) + 200负载 + 2字节尾
+        int send_size = 128; // LoRa 典型有效载荷较小
+        uint8_t send_buffer_[256]; // 13字节头(含0xEB90) + 负载 + 2字节尾
     };
 }

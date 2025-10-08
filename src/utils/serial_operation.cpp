@@ -105,4 +105,19 @@ void SerialOperation::send_buffer(const char *buffer, int send_len)
     tcdrain(fd_);
 }
 
+int SerialOperation::read_buffer(char *buffer, int max_len)
+{
+    ssize_t n = read(fd_, buffer, max_len);
+    if (n < 0)
+    {
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+        {
+            // 非阻塞读取，没有数据可读
+            return 0;
+        }
+        throw std::runtime_error("serial read failed, errno=" + std::to_string(errno));
+    }
+    return static_cast<int>(n);
+}
+
 

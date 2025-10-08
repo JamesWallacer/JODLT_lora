@@ -1,18 +1,6 @@
 /*************************************************************************************************************************
  * Copyright 2025 WS
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
- * documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
- * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
- * permit persons to whom the Software is furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
- * Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
- * WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
- * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
- * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ * ...license omitted for brevity...
  *************************************************************************************************************************/
 #pragma once
 
@@ -20,47 +8,60 @@
 #include "framework/data_producer.h"
 #include "utils/logger.h"
 #include "utils/threadsafe_queue.h"
-#include "utils/eth_pcap.h"
+#include "utils/serial_operation.h"
 #include "utils/cuda_unified_allocator.h"
 
 #include <opencv2/opencv.hpp>
 #include <memory>
+#include <thread>
+#include <vector>
+#include <atomic>
+#include <chrono>
 
 #define UAVID 0x00
-#define IPHEADER 20
-#define UDPHEADER 8
-#define ETHHEADER 14
+#define LORA_HEADER_SIZE 13
+#define LORA_TAIL_SIZE 2
+#define LORA_MAX_PAYLOAD 128
+#define LORA_PACKET_SIZE (LORA_HEADER_SIZE + LORA_MAX_PAYLOAD + LORA_TAIL_SIZE)
 
 namespace GryFlux
 {
     class LandStreamCenter : public DataProducer
     {
     private:
-        std::string eth_name_;
-        std::string ip_;
-        int port_;
+        std::string serial_device_;
+        int baudrate_;
         int cpu_id_;
 
         int frame_count_;
 
+        std::atomic<uint64_t> total_raw_bytes_{0};      // 串口读到的原始字节数（read() 返回）
+        std::atomic<uint64_t> total_payload_bytes_{0};  // 解析出的有效载荷字节数（packet_size 累加）
+        std::chrono::steady_clock::time_point speed_last_ts_{};
+        uint64_t speed_last_raw_bytes_     = 0;
+        uint64_t speed_last_payload_bytes_ = 0;
+        static constexpr int SPEED_LOG_INTERVAL_MS = 1000; // 每 1s 打印一次
+
+        // —— 速度打印侧线程（新增）——
+        std::thread          speed_thread_;
+        std::atomic<bool>    speed_thread_running_{false};
+
     public:
         LandStreamCenter(StreamingPipeline &pipeline, std::atomic<bool> &running, CUDAUnifiedAllocator *allocator,
-                     const std::string &eth_name, std::string ip, int port, int cpu_id = 0)
-            : DataProducer(pipeline, running, allocator), eth_name_(eth_name), ip_(ip), port_(port),
+                         const std::string &serial_device, int baudrate, int cpu_id = 0)
+            : DataProducer(pipeline, running, allocator), serial_device_(serial_device), baudrate_(baudrate),
               cpu_id_(cpu_id), frame_count_(0)
         {
-
-            ethPcapture = new EthPcapture(eth_name_, cpu_id);
+            serial_ = new SerialOperation(serial_device_, baudrate_);
+            serial_->create_port();
             packet_queue_ = new threadsafe_queue<std::shared_ptr<uint8_t>>();
-            ethPcapture->pcapSetHandler(LandStreamCenter::packet_handler);
             ReceiveBuffer_ = (void *)malloc(135 * 160 * 4);
         }
+
         ~LandStreamCenter()
         {
-            ethPcapture->pcapClose();
             free(ReceiveBuffer_);
-
-            delete ethPcapture;
+            delete serial_;
             delete packet_queue_;
         }
 
@@ -68,24 +69,32 @@ namespace GryFlux
         void run() override;
 
     private:
-        EthPcapture *ethPcapture;
+        SerialOperation *serial_;
         threadsafe_queue<std::shared_ptr<uint8_t>> *packet_queue_ = nullptr;
 
         std::shared_ptr<DataPackage> tmp_package_ = std::make_shared<DataPackage>();
         void *ReceiveBuffer_ = nullptr;
 
+        // —— per-frame 状态（新增，与 cpp 对齐）——
         std::vector<bool> received_packets_;
+        std::vector<uint8_t> frame_buffer_;
+        uint32_t current_stream_len_ = 0;
+        uint16_t current_total_packets_ = 0;
+        uint32_t received_count_ = 0;
+        bool frame_active_ = false;
 
-        static void packet_handler(u_char *param, const struct pcap_pkthdr *header, const u_char *pkt_data)
-        {
-            threadsafe_queue<std::shared_ptr<uint8_t>> *packet_queue = reinterpret_cast<threadsafe_queue<std::shared_ptr<uint8_t>> *>(param);
-            const u_char *buffer = pkt_data + ETHHEADER + IPHEADER + UDPHEADER;
-            if (buffer[0] == 0xEB && buffer[1] == 0x90)
-            {
-                std::shared_ptr<uint8_t> packet = std::shared_ptr<uint8_t>(new uint8_t[1037], std::default_delete<uint8_t[]>());
-                memcpy(packet.get(), buffer, 1037);
-                packet_queue->push(packet);
-            }
-        };
+        // 线程（新增）
+        std::thread reader_thread_;
+
+        // 宽限窗口（新增）
+        std::chrono::steady_clock::time_point last_tail_seen_ts_{};
+        static constexpr int GRACE_WINDOW_MS = 250; // ms
+
+    private:
+        void read_serial_data();
+
+        // 帧生命周期辅助（新增声明）
+        void begin_new_frame(uint32_t stream_len, uint16_t total_packets);
+        void finalize_frame(bool timeout_or_incomplete, size_t &lost_packet_count);
     };
 }

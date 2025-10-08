@@ -5,7 +5,7 @@
     "xfeat_model_path": "/root/wxk/JODLT/models/0424/xfeat.plan",
     "match_model_path": "/root/wxk/JODLT/models/0424/match.plan",
     "plugin_lib_path": "/root/wxk/JODLT/models/0424/libRadixSortPlugin.so",
-    "vqvae_model_path": "/root/wxk/JODLT/models/0424/encoder0512.plan"
+    "vqvae_model_path": "/root/wxk/JODLT/models/0424/encoder2.plan"
   },
   "identification": {
     "brightness_threshold": -1.0,
@@ -32,7 +32,7 @@
     "enable_profiling": true
   },
   "input": {
-    "data_path": "/root/wxk/JODLT/data/demo.mp4"
+    "data_path": "/root/wxk/JODLT/data/demo1.mp4"
   },
   "transmit_stream": {
     "serial_device": "/dev/ttyTHS1",

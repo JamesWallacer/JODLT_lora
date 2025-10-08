@@ -34,6 +34,8 @@ public:
 
     void create_port();
     void send_buffer(const char *buffer, int send_len);
+    int read_buffer(char *buffer, int max_len);
+    int get_fd() const { return fd_; }
 
 private:
     speed_t to_baud_flag(int baudrate);

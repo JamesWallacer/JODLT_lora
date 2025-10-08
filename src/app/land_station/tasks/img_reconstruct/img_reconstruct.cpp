@@ -22,6 +22,7 @@ namespace GryFlux
 
     cv::Mat ImgReconstruct::warp_image(const cv::Mat &image, const cv::Mat &homography, cv::Size output_size, int border)
     {
+        LOG.debug("[ImgReconstruct] warp_image: Starting image warp. Output size: (%d, %d), Border: %d", output_size.width, output_size.height, border);
         cv::Mat warped_image;
 
         int channels = image.channels();
@@ -33,7 +34,7 @@ namespace GryFlux
         }
         else
         {
-            std::cout << "error, channels is: " << channels << std::endl;
+            LOG.error("[ImgReconstruct] warp_image: Input image must be single channel. Current channels: %d", channels);
             return cv::Mat();
         }
     }
@@ -70,6 +71,7 @@ namespace GryFlux
 
         if (max_x < 0.0f || max_y < 0.0f || min_x >= img_width_f || min_y >= img_height_f)
         {
+            LOG.error("[ImgReconstruct] get_transformed_points: Transformed box is outside the image boundaries.");
             return Bbox{0, 0, 0, 0};
         }
 
@@ -97,8 +99,16 @@ namespace GryFlux
     {
         buffer_size = image.total() * image.elemSize();
 
-        if (image.empty() || buffer_size == 0)
+        if (image.empty())
         {
+            LOG.error("[ImgReconstruct] create_buffer: Input image is empty.");
+            buffer_size = 0;
+            return std::make_unique<uint8_t[]>(0);
+        }
+
+        if (buffer_size == 0)
+        {
+            LOG.error("[ImgReconstruct] create_buffer: Calculated buffer size is zero.");
             buffer_size = 0;
             return std::make_unique<uint8_t[]>(0);
         }
@@ -125,6 +135,7 @@ namespace GryFlux
     {
         if (inputs.size() < 1)
         {
+            LOG.error("[ImgReconstruct] process: No input data received.");
             return nullptr;
         }
 
@@ -134,6 +145,7 @@ namespace GryFlux
 
         if (!package)
         {
+            LOG.error("[ImgReconstruct] process: Input data is not of type DataPackage.");
             return nullptr;
         }
 
@@ -159,6 +171,9 @@ namespace GryFlux
         // 对于关键帧，直接设置关键帧图像做后续变换使用，直接返回图像
         if (package->is_keyframe())
         {
+            if (package->get_background_length() != 135 * 160) {
+                LOG.error("[ImgReconstruct] process: Keyframe background data size mismatch. Expected %d, got %d", 135 * 160, package->get_background_length());
+            }
             memcpy(img_key.data, package->get_background(), 135 * 160);
             next_img_enc = img_key;
             prev_image_obj_bbox = rects;
@@ -166,6 +181,10 @@ namespace GryFlux
             // 解码图像并设置
             // TODO
             void *img_buffer = allocator_->malloc(1080 * 1280);
+            if (!img_buffer) {
+                LOG.error("[ImgReconstruct] process: Failed to allocate memory for img_buffer (1080x1280).");
+                return nullptr;
+            }
             cudaMemcpyAsync(vqvae_inputs_["encoding_indices"].data,
                             result->get_background(),
                             shapeToNumElement(vqvae_inputs_["encoding_indices"].shape) * dataTypeToSize(vqvae_inputs_["encoding_indices"].dtype),
@@ -177,7 +196,34 @@ namespace GryFlux
                             shapeToNumElement(vqvae_outputs_["reconstructed_image"].shape) * dataTypeToSize(vqvae_outputs_["reconstructed_image"].dtype),
                             cudaMemcpyDeviceToHost, stream_);
             cudaStreamSynchronize(stream_);
-            result->set_rgb(cv::Mat(1080, 1280, CV_8UC1, img_buffer));
+            cv::Mat rgb_img(1080, 1280, CV_8UC1, img_buffer);
+            result->set_rgb(rgb_img);
+
+            // // 保存图片
+            // static int img_save_count = 0;
+            // std::string save_path = "output_frame_" + std::to_string(img_save_count++) + ".png";
+            // if (!cv::imwrite(save_path, rgb_img)) {
+            //     LOG.error("[ImgReconstruct] Failed to save image to %s", save_path.c_str());
+            // } else {
+            //     LOG.info("[ImgReconstruct] Saved image to %s", save_path.c_str());
+            // }
+
+
+            // 头一次时保证目录存在
+            std::filesystem::create_directories(frames_dir_);
+            uint64_t idx = frame_idx_.fetch_add(1, std::memory_order_relaxed);
+            char name[64];
+            std::snprintf(name, sizeof(name), "frame_%06llu.png",
+                        static_cast<unsigned long long>(idx));
+            std::string save_path = (std::filesystem::path(frames_dir_) / name).string();
+            if (!cv::imwrite(save_path, rgb_img)) {
+                LOG.error("[ImgReconstruct] Failed to save image to %s", save_path.c_str());
+            } else {
+                LOG.info("[ImgReconstruct] Saved image to %s", save_path.c_str());
+            }
+
+            // appendFrameToVideo_(rgb_img);
+
             return result;
         }
 
@@ -259,7 +305,7 @@ namespace GryFlux
 
             if (required_bytes != foreground_length)
             {
-                std::cout << "required bytes: " << required_bytes << ", foreground length: " << foreground_length << std::endl;
+                LOG.error("[ImgReconstruct] process: Foreground data length mismatch. Required bytes: %zu, foreground length: %zu", required_bytes, foreground_length);
             }
         }
 
@@ -269,25 +315,27 @@ namespace GryFlux
         }
         else
         {
-            std::cout << "img_key is empty!" << std::endl;
+            LOG.error("[ImgReconstruct] process: img_key is empty!");
             return result;
         }
 
         if (foreground_data && foreground_length > 0)
         {
+            LOG.debug("[ImgReconstruct] process: Filling foreground data into warped image. Foreground length: %zu", foreground_length);
             cv::Mat output_image = warped_image.clone();
             size_t data_offset = 0;
 
             if (combined_bbox.empty())
             {
-                std::cout << "Error: No bounding boxes to fill" << std::endl;
+                LOG.error("[ImgReconstruct] process: No bounding boxes to fill");
             }
 
             for (const auto &box : combined_bbox)
             {
                 if (data_offset + box.w * box.h > foreground_length)
                 {
-                    std::cout << "Error: Foreground data overflow at box (" << box.x << "," << box.y << ")" << std::endl;
+                    LOG.error("[ImgReconstruct] process: Foreground data overflow at box (%d,%d). data_offset=%zu, box.w=%d, box.h=%d, foreground_length=%zu", box.x, box.y, data_offset, box.w, box.h, foreground_length);
+                    break; // Stop processing further boxes to prevent memory corruption
                 }
 
                 if (box.x >= 0 && box.y >= 0 && box.x + box.w <= output_image.cols && box.y + box.h <= output_image.rows)
@@ -314,6 +362,10 @@ namespace GryFlux
             cv::resize(warped_mask, warped_mask_rgb, cv::Size(1280, 1080), 0, 0, cv::INTER_NEAREST); // 直接放大
 
             void *img_buffer = allocator_->malloc(1080 * 1280);
+            if (!img_buffer) {
+                LOG.error("[ImgReconstruct] process: Failed to allocate memory for img_buffer (1080x1280).");
+                return nullptr;
+            }
             cudaMemcpyAsync(vqvae_inputs_["encoding_indices"].data,
                             (uint8_t *)output_image.data,
                             shapeToNumElement(vqvae_inputs_["encoding_indices"].shape) * dataTypeToSize(vqvae_inputs_["encoding_indices"].dtype),
@@ -325,7 +377,33 @@ namespace GryFlux
                             shapeToNumElement(vqvae_outputs_["reconstructed_image"].shape) * dataTypeToSize(vqvae_outputs_["reconstructed_image"].dtype),
                             cudaMemcpyDeviceToHost, stream_);
             cudaStreamSynchronize(stream_);
-            result->set_rgb(cv::Mat(1080, 1280, CV_8UC1, img_buffer));
+            cv::Mat rgb_img(1080, 1280, CV_8UC1, img_buffer);
+            result->set_rgb(rgb_img);
+
+            // // 保存图片
+            // static int img_save_count;
+            // std::string save_path = "output_frame_" + std::to_string(img_save_count++) + ".png";
+            // if (!cv::imwrite(save_path, rgb_img)) {
+            //     LOG.error("[ImgReconstruct] Failed to save image to %s", save_path.c_str());
+            // } else {
+            //     LOG.info("[ImgReconstruct] Saved image to %s", save_path.c_str());
+            // }
+
+            // 统一保存图片（线程安全且不重名）
+            std::filesystem::create_directories(frames_dir_);
+            uint64_t idx = frame_idx_.fetch_add(1, std::memory_order_relaxed);
+            char name[64];
+            std::snprintf(name, sizeof(name), "frame_%06llu.png",
+                        static_cast<unsigned long long>(idx));
+            std::string save_path = (std::filesystem::path(frames_dir_) / name).string();
+            if (!cv::imwrite(save_path, rgb_img)) {
+                LOG.error("[ImgReconstruct] Failed to save image to %s", save_path.c_str());
+            } else {
+                LOG.info("[ImgReconstruct] Saved image to %s", save_path.c_str());
+            }
+
+            // appendFrameToVideo_(rgb_img);
+
             return result;
         }
         else
@@ -333,11 +411,15 @@ namespace GryFlux
             // 没有前景数据则使用变换后的图像作为结果
             // 解码图像并设置rgb图像，根据模式不同可以选择是否将填充区域设置为纯黑
             // TODO
-            std::cout << "foreground data is empty" << std::endl;
+            LOG.error("[ImgReconstruct] process: foreground data is empty");
             cv::Mat warped_mask_copy;
             cv::resize(warped_mask, warped_mask_copy, cv::Size(1280, 1080), 0, 0, cv::INTER_NEAREST); // 直接放大
 
             void *img_buffer = allocator_->malloc(1080 * 1280);
+            if (!img_buffer) {
+                LOG.error("[ImgReconstruct] process: Failed to allocate memory for img_buffer (1080x1280).");
+                return nullptr;
+            }
             cudaMemcpyAsync(vqvae_inputs_["encoding_indices"].data,
                             (uint8_t *)warped_image.data,
                             shapeToNumElement(vqvae_inputs_["encoding_indices"].shape) * dataTypeToSize(vqvae_inputs_["encoding_indices"].dtype),
@@ -349,8 +431,34 @@ namespace GryFlux
                             shapeToNumElement(vqvae_outputs_["reconstructed_image"].shape) * dataTypeToSize(vqvae_outputs_["reconstructed_image"].dtype),
                             cudaMemcpyDeviceToHost, stream_);
             cudaStreamSynchronize(stream_);
-            result->set_rgb(cv::Mat(1080, 1280, CV_8UC1, img_buffer));
 
+
+            cv::Mat rgb_img(1080, 1280, CV_8UC1, img_buffer);
+            result->set_rgb(cv::Mat(1080, 1280, CV_8UC1, img_buffer));
+            // appendFrameToVideo_(rgb_img);
+
+            // // 保存图片
+            // static int img_save_count;
+            // std::string save_path = "output_frame_" + std::to_string(img_save_count++) + ".png";
+            // if (!cv::imwrite(save_path, rgb_img)) {
+            //     LOG.error("[ImgReconstruct] Failed to save image to %s", save_path.c_str());
+            // } else {
+            //     LOG.info("[ImgReconstruct] Saved image to %s", save_path.c_str());
+            // }
+
+            // 统一保存图片（线程安全且不重名）
+            std::filesystem::create_directories(frames_dir_);
+            uint64_t idx = frame_idx_.fetch_add(1, std::memory_order_relaxed);
+            char name[64];
+            std::snprintf(name, sizeof(name), "frame_%06llu.png",
+                        static_cast<unsigned long long>(idx));
+            std::string save_path = (std::filesystem::path(frames_dir_) / name).string();
+            if (!cv::imwrite(save_path, rgb_img)) {
+                LOG.error("[ImgReconstruct] Failed to save image to %s", save_path.c_str());
+            } else {
+                LOG.info("[ImgReconstruct] Saved image to %s", save_path.c_str());
+            }
+            
             return result;
         }
     }

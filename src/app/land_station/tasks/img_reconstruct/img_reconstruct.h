@@ -19,6 +19,7 @@
 #include "framework/processing_task.h"
 #include "common/package.h"
 #include <filesystem>
+#include <atomic>
 #include "utils/tensorrt_inference.h"
 #include "utils/cuda_unified_allocator.h"
 
@@ -69,6 +70,10 @@ namespace GryFlux
                 allocator_->free(iter->second.data);
             }
             delete vqvae_runner_;
+            if (video_opened_) {
+                video_writer_.release();
+                LOG.info("[ImgReconstruct] Video writer released: %s", video_path_.c_str());
+            }
         };
         std::shared_ptr<DataObject> process(const std::vector<std::shared_ptr<DataObject>> &inputs) override;
 
@@ -103,5 +108,57 @@ namespace GryFlux
         std::map<std::string, TrtTensor> vqvae_inputs_;
         // vqvae output
         std::map<std::string, TrtTensor> vqvae_outputs_;
+
+    // 新增
+    private:
+        std::atomic<uint64_t> frame_idx_{0};        // 并发安全
+        std::string frames_dir_ = "outputs/frames"; // 统一目录
+
+        cv::VideoWriter video_writer_;
+        bool video_opened_ = false;
+        std::string video_path_ = "outputs/recon.mp4"; // 可通过构造函数参数改
+        double video_fps_ = 30.0;                      // 你期望的帧率
+        cv::Size video_size_ = cv::Size(1280, 1080);   // 固定为你的重建尺寸
+
+        void ensureVideoOpened_() {
+            if (video_opened_) return;
+            std::filesystem::create_directories(std::filesystem::path(video_path_).parent_path());
+            // 推荐 mp4v，如需更高压缩可尝试 avc1/H264（取决于 OpenCV/FFmpeg 构建）
+            int fourcc = cv::VideoWriter::fourcc('m','p','4','v');
+            // 使用 isColor=true，统一写入 3 通道
+            video_opened_ = video_writer_.open(video_path_, fourcc, video_fps_, video_size_, /*isColor=*/true);
+            if (!video_opened_) {
+                LOG.error("[ImgReconstruct] Failed to open video writer to %s", video_path_.c_str());
+            } else {
+                LOG.info("[ImgReconstruct] Video writer opened: %s @ %.2f FPS, %dx%d",
+                        video_path_.c_str(), video_fps_, video_size_.width, video_size_.height);
+            }
+        }
+
+        void appendFrameToVideo_(const cv::Mat &gray_1080x1280) {
+            // 保守做法：统一转 BGR 再写（避免某些平台对单通道编码支持差）
+            if (gray_1080x1280.empty()) return;
+            if (gray_1080x1280.type() != CV_8UC1 ||
+                gray_1080x1280.size() != video_size_) {
+                LOG.error("[ImgReconstruct] Invalid frame shape/type for video writing. Expect 1080x1280 CV_8UC1.");
+                return;
+            }
+            ensureVideoOpened_();
+            if (!video_opened_) return;
+
+            cv::Mat bgr;
+            cv::cvtColor(gray_1080x1280, bgr, cv::COLOR_GRAY2BGR);
+            video_writer_.write(bgr);
+        }
+
+        // // 析构时释放
+        // ~ImgReconstruct() {
+        //     // ... 原有释放逻辑
+        //     if (video_opened_) {
+        //         video_writer_.release();
+        //         LOG.info("[ImgReconstruct] Video writer released: %s", video_path_.c_str());
+        //     }
+        // }
+
     };
 }

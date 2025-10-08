@@ -14,29 +14,29 @@
  * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
  * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  *************************************************************************************************************************/
-#pragma once
-#include <iostream>
-#include <opencv2/opencv.hpp>
-#include "framework/processing_task.h"
-#include "common/package.h"
-#include "utils/logger.h"
-#include "utils/udp_operation.h"
-namespace GryFlux
-{
-    class ToVisualization : public ProcessingTask
-    {
-    public:
-        ToVisualization(std::string &host, int &port)
-        {
-            udp_send_ = new UDPOperation(host, port);
-            udp_send_->create_server();
-        };
-        ~ToVisualization() { delete udp_send_; };
-        std::shared_ptr<DataObject> process(const std::vector<std::shared_ptr<DataObject>> &inputs) override;
-
-    private:
-        UDPOperation *udp_send_ = nullptr;
-        int send_size = 1024;
-        uint8_t send_buffer_[1040];
-    };
-}
+ #pragma once
+ #include <iostream>
+ #include <opencv2/opencv.hpp>
+ #include "framework/processing_task.h"
+ #include "common/package.h"
+ #include "utils/logger.h"
+ #include "utils/udp_operation.h"
+ namespace GryFlux
+ {
+     class ToVisualization : public ProcessingTask
+     {
+     public:
+         ToVisualization(std::string &host, int &port)
+         {
+             udp_send_ = new UDPOperation(host, port);
+             udp_send_->create_server();
+         };
+         ~ToVisualization() { delete udp_send_; };
+         std::shared_ptr<DataObject> process(const std::vector<std::shared_ptr<DataObject>> &inputs) override;
+ 
+     private:
+         UDPOperation *udp_send_ = nullptr;
+         int send_size = 1024;
+         uint8_t send_buffer_[1040];
+     };
+ }

@@ -1,0 +1,273 @@
+#include <sstream>
+#include <iomanip>
+
+// 辅助函数：将字节数组转为十六进制字符串
+static std::string hex_dump(const uint8_t* data, size_t len) {
+    std::ostringstream oss;
+    for (size_t i = 0; i < len; ++i) {
+        oss << std::hex << std::setw(2) << std::setfill('0') << (int)data[i] << " ";
+    }
+    return oss.str();
+}
+/*************************************************************************************************************************
+ * Copyright 2025 WS
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+ * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+ * WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+ * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *************************************************************************************************************************/
+
+#include "land_stream_center.h"
+#include <thread>
+#include <chrono>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <sstream>
+#include <iomanip>
+
+namespace GryFlux
+{
+    void LandStreamCenter::run()
+    {
+        LOG.info("[LandStreamCenter] Producer start");
+
+        int lost_packet_count = 0;
+        size_t total_received_bytes = 0;
+        // 启动串口数据读取线程
+        std::thread([&]() { read_serial_data(); }).detach();
+        received_packets_ = std::vector<bool>(255, false);
+
+        while (running.load())
+        {
+            std::shared_ptr<uint8_t> shared_buffer;
+            packet_queue_->wait_and_pop(shared_buffer);
+            if (!shared_buffer)
+            {
+                // 如果队列为空，并且 running 为 false，则退出循环
+                if (!running.load())
+                {
+                    LOG.info("[LandStreamCenter] No more data, exiting run loop.");
+                    break;
+                }
+                continue; // 否则继续等待
+            }
+            uint8_t *buffer = shared_buffer.get();
+            try
+            {
+                if (!(buffer[0] == 0xEB && buffer[1] == 0x90))
+                {
+                    LOG.error("Invalid packet header, skipping...");
+                    continue;
+                }
+                // 检查是否是结束标志
+                if (buffer[2] == 0xFF)
+                {
+                    LOG.info("[LandStreamCenter] End of stream detected (in main thread).");
+                    // running.store(false);
+                    break;
+                }
+                LOG.debug("[LandStreamCenter] Packet received, processing...");
+                // 按照发送端协议格式解析
+                uint16_t packet_id = buffer[3] | (buffer[4] << 8); // 序号(LE16)
+                uint16_t packet_size = buffer[5] | (buffer[6] << 8); // 当前分片长度(LE16)
+                uint32_t stream_len = buffer[7] | (buffer[8] << 8) | (buffer[9] << 16) | (buffer[10] << 24); // 总长度(LE32)
+                uint16_t total_packets = buffer[11] | (buffer[12] << 8); // 总分片数(LE16)
+
+                LOG.debug("[LandStreamCenter] Packet ID: %u, Packet Size: %u, Stream Length: %u, Total Packets: %u",
+                          packet_id, packet_size, stream_len, total_packets);   
+
+                if (!received_packets_[packet_id])
+                {
+                    if (packet_id >= total_packets)
+                    {
+                        LOG.error("Invalid packet ID, skipping...");
+                        continue;
+                    }
+                    // 数据从第13字节开始（跳过13字节头部）
+                    LOG.debug("Packet %u, buffer[13..28]: %s", packet_id, hex_dump(buffer + 13, std::min<int>(packet_size, 16)).c_str());
+                    memcpy((uint8_t *)ReceiveBuffer_ + packet_id * LORA_MAX_PAYLOAD, buffer + 13, packet_size);
+                    LOG.debug("ReceiveBuffer_[%u..%u]: %s", packet_id * LORA_MAX_PAYLOAD, packet_id * LORA_MAX_PAYLOAD + std::min<int>(packet_size, 16),
+          hex_dump((uint8_t *)ReceiveBuffer_ + packet_id * LORA_MAX_PAYLOAD, std::min<int>(packet_size, 16)).c_str());
+                    received_packets_[packet_id] = true;
+                        total_received_bytes += packet_size;
+                    LOG.debug("[LandStreamCenter] Packet %u received and stored", packet_id);
+                    if (packet_id == total_packets - 1)
+                    {
+                        if (!std::all_of(received_packets_.begin(), received_packets_.begin() + total_packets, [](bool v)
+                                         { return v; }))
+                        {
+                            lost_packet_count++;
+                            lost_packet_count += std::count_if(received_packets_.begin(), received_packets_.begin() + total_packets, [](bool v)
+                                                               { return !v; });
+                        }
+
+                        // 保存原始码流到二进制文件
+                        static int raw_save_count = 0;
+                        std::string raw_save_path = "raw_stream_" + std::to_string(raw_save_count++) + ".bin";
+                        FILE* raw_fp = fopen(raw_save_path.c_str(), "wb");
+                        if (raw_fp) {
+                            fwrite(reinterpret_cast<uint8_t *>(ReceiveBuffer_), 1, stream_len, raw_fp);
+                            fclose(raw_fp);
+                            LOG.info("[LandStreamCenter] Saved raw stream to %s", raw_save_path.c_str());
+                        } else {
+                            LOG.error("[LandStreamCenter] Failed to save raw stream to %s", raw_save_path.c_str());
+                        }
+
+                        auto input_data = std::make_shared<DataPackageLandStation>();
+                        input_data->set_stream(reinterpret_cast<uint8_t *>(ReceiveBuffer_), stream_len);
+                        input_data->parse_stream();
+
+                        // 添加到处理管道
+                        if (!addData(input_data))
+                        {
+                            LOG.error("[LandStreamCenter] Failed to add input data to pipeline");
+                            break;
+                        }
+
+                        frame_count_++;
+                        LOG.debug("[LandStreamCenter] Frame %d produce", frame_count_);
+                        LOG.debug("[LandStreamCenter] Lost packet detected! Total lost packets: %d", lost_packet_count);
+                        std::fill(received_packets_.begin(), received_packets_.end(), false);
+                    }
+                }
+            }
+            catch (const std::exception &e)
+            {
+                std::cerr << "Error processing packet: " << e.what() << std::endl;
+            }
+        }
+        this->stop();
+        LOG.info("[LandStreamCenter] Producer finished, generated %d frames", frame_count_);
+        LOG.info("[LandStreamCenter] Total received bytes: %zu", total_received_bytes);
+    }
+
+    void LandStreamCenter::read_serial_data()
+    {
+        LOG.info("[LandStreamCenter] Serial data reading thread started");
+
+        std::vector<uint8_t> stream_buffer;
+        // stream_buffer.reserve(4096000);
+
+        const uint8_t HEAD0 = 0xEB, HEAD1 = 0x90, TAIL0 = 0xCD, TAIL1 = 0xDE;
+
+        while (running.load())
+        {
+            // 使用 select 等待串口可读，避免忙轮询
+            int fd = serial_->get_fd();
+            if (fd < 0)
+            {
+                // LOG.info("[LandStreamCenter] Serial port closed, exiting read thread.");
+                break; // 串口关闭，退出循环
+            }
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(fd, &rfds);
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 50 * 1000; // 50ms
+            int ret = select(fd + 1, &rfds, nullptr, nullptr, &tv);
+            if (ret == 0)
+            {
+                // 超时，无数据
+                // LOG.error("[LandStreamCenter] select() timeout, no data");
+            }
+            else if (ret < 0)
+            {
+                LOG.error("[LandStreamCenter] select() error, errno=%d", errno);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                continue;
+            }
+            if (ret > 0 && FD_ISSET(fd, &rfds))
+            {
+                uint8_t buf[4096];
+                int n = serial_->read_buffer(reinterpret_cast<char *>(buf), sizeof(buf));
+                if (n > 0)
+                {
+                    // 防止过大
+                    if (stream_buffer.size() + static_cast<size_t>(n) > 1 << 20)
+                    {
+                        stream_buffer.clear();
+                    }
+                    stream_buffer.insert(stream_buffer.end(), buf, buf + n);
+                    LOG.debug("[LandStreamCenter] read %d bytes, stream_buffer=%zu", n, stream_buffer.size());
+                }
+            }
+
+            // 从流缓冲中尽可能多提取完整包
+            bool extracted = true;
+            while (extracted)
+            {
+                extracted = false;
+                // 寻找头
+                size_t i = 0;
+                while (i + 1 < stream_buffer.size())
+                {
+                    if (stream_buffer[i] == HEAD0 && stream_buffer[i + 1] == HEAD1)
+                        break;
+                    i++;
+                }
+                if (i > 0)
+                {
+                    stream_buffer.erase(stream_buffer.begin(), stream_buffer.begin() + i);
+                }
+                if (stream_buffer.size() < 13)
+                    break; // 不足以形成头
+
+                // 解析头中 data_len
+                uint8_t *header = stream_buffer.data() + 2; // 指向 UAV_ID 位置
+                uint16_t data_len = header[3] | (header[4] << 8);
+                size_t needed = 13 + static_cast<size_t>(data_len) + 2;
+                LOG.debug("[LandStreamCenter] candidate packet: data_len=%u needed=%zu avail=%zu", (unsigned)data_len, needed, stream_buffer.size());
+                if (stream_buffer.size() < needed)
+                    break; // 还没收够
+
+                // 校验尾
+                if (stream_buffer[needed - 2] != TAIL0 || stream_buffer[needed - 1] != TAIL1)
+                {
+                    // 丢弃一个字节，滑动重同步
+                    LOG.debug("[LandStreamCenter] tail mismatch, resync one byte");
+                    stream_buffer.erase(stream_buffer.begin());
+                    continue;
+                }
+
+                // 取出完整包并入队
+                std::shared_ptr<uint8_t> packet = std::shared_ptr<uint8_t>(
+                    new uint8_t[needed], std::default_delete<uint8_t[]>());
+                memcpy(packet.get(), stream_buffer.data(), needed);
+                packet_queue_->push(packet);
+                LOG.debug("[LandStreamCenter] packet extracted len=%zu", needed);
+
+                // 检查是否为结束包
+                if (packet.get()[2] == 0xFF) {
+                    LOG.info("[LandStreamCenter] End of stream detected (in serial thread).");
+                    running.store(false);
+                    break; // 跳出 extracted 循环
+                }
+
+                // 从流缓冲移除该包
+                stream_buffer.erase(stream_buffer.begin(), stream_buffer.begin() + needed);
+                extracted = true;
+            }
+        }
+        LOG.info("[LandStreamCenter] Serial data reading thread finished");
+    }
+
+    std::string hex_dump(const uint8_t* data, size_t len) {
+        std::ostringstream oss;
+        for (size_t i = 0; i < len; ++i) {
+            oss << std::hex << std::setw(2) << std::setfill('0') << (int)data[i] << " ";
+        }
+        return oss.str();
+    }
+}

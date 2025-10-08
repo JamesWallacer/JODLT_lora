@@ -1,11 +1,10 @@
 {
   "models": {
-    "vqvae_model_path": "models/decoder.plan"
+    "vqvae_model_path": "/root/wxk/JODLT/models/0424/decoder2.plan"
   },
   "land_stream_center": {
-    "host" : "192.168.0.15",
-    "port" : 40000,
-    "eth": "eth0"
+    "serial_device": "/dev/ttyTHS1",
+    "baudrate": 115200
   },
   "to_visualization": {
     "host" : "192.168.1.106",
